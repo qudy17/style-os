@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="olive" x1="0" y1="0" x2="1" y2=".85" gradientUnits="objectBoundingBox">
+      <stop stop-color="#979779"/><stop offset=".46" stop-color="#747a5d"/><stop offset="1" stop-color="#4d5945"/>
+    </linearGradient>
+    <linearGradient id="lapel" x1="0" y1="0" x2=".8" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#9c9f7d"/><stop offset="1" stop-color="#5c674e"/>
+    </linearGradient>
+    <linearGradient id="denim" x1="0" y1="0" x2="1" y2=".65" gradientUnits="objectBoundingBox">
+      <stop stop-color="#4e697e"/><stop offset=".45" stop-color="#6c879b"/><stop offset="1" stop-color="#415e75"/>
+    </linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#f1e2c5"/><stop offset=".53" stop-color="#e6d2ad"/><stop offset="1" stop-color="#bd9f76"/>
+    </linearGradient>
+    <linearGradient id="leather" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#9c543a"/><stop offset=".42" stop-color="#a76748"/><stop offset="1" stop-color="#653622"/>
+    </linearGradient>
+    <linearGradient id="white" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#f9f7ef"/><stop offset=".66" stop-color="#e8e8df"/><stop offset="1" stop-color="#bccec7"/>
+    </linearGradient>
+    <linearGradient id="charcoal" x1="0" y1="0" x2="1" y2=".8" gradientUnits="objectBoundingBox">
+      <stop stop-color="#606365"/><stop offset=".5" stop-color="#41464b"/><stop offset="1" stop-color="#292f34"/>
+    </linearGradient>
+    <linearGradient id="shoe" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#694736"/><stop offset=".5" stop-color="#4a322a"/><stop offset="1" stop-color="#271b19"/>
+    </linearGradient>
+    <linearGradient id="wine" x1="0" y1="0" x2="1" y2=".9" gradientUnits="objectBoundingBox">
+      <stop stop-color="#a36b70"/><stop offset=".43" stop-color="#864752"/><stop offset="1" stop-color="#612c3b"/>
+    </linearGradient>
+    <pattern id="weave" width="4" height="4" patternUnits="userSpaceOnUse">
+      <path d="M-1 3 3-1M0 4 4 0m-1 5 2-2" fill="none" stroke="#fffdf2" stroke-opacity=".14" stroke-width=".55"/>
+      <path d="M0 1h4m-4 2h4" stroke="#282c25" stroke-opacity=".08" stroke-width=".45"/>
+    </pattern>
+    <pattern id="rib" width="4.2" height="5" patternUnits="userSpaceOnUse">
+      <path d="M1 0c0 1.5 1.5 2 1.5 4v1M.1 0v1.5c0 1.5 1.5 2 1.5 3.5" fill="none" stroke="#fff7e7" stroke-opacity=".57" stroke-width=".65"/>
+      <path d="M3.5 0v5" stroke="#a08460" stroke-opacity=".31" stroke-width=".6"/>
+    </pattern>
+    <path id="blazer-shape" d="M105 30c10-6 20-12 35-11 15-1 25 5 35 11l34 14c9 4 13 11 15 23l17 124-25 5-20-91 3 107c-22 6-41 3-59-6-17 9-35 10-59 6l3-107-20 91-25-5L56 67c2-12 6-19 15-23Z"/>
+    <path id="jeans-shape" d="M96 27c30 6 59 6 89 0l8 36 1 19 8 132c-16 5-33 5-49 1l-12-115-14 115c-16 5-32 4-48-1l8-132 1-19Z"/>
+    <path id="knit-shape" d="M106 36c9 4 20 8 34 8 15 0 25-3 35-8l38 26c7 5 10 12 13 25l18 77-34 9-19-63 3 74c-35 8-73 7-108 0l4-74-20 63-34-9 18-77c3-13 6-20 13-25Z"/>
+    <path id="bag-shape" d="M61 105c11-13 25-11 37-9 27 5 58 5 86 0 17-3 29-1 37 12l21 54c6 18-2 32-22 35-46 8-109 9-159 0-18-3-26-18-21-35Z"/>
+  </defs>
+  <symbol id="blazer" viewBox="0 0 280 240">
+    <use href="#blazer-shape" fill="url(#olive)" stroke="#515c46" stroke-width="1.5"/>
+    <use href="#blazer-shape" fill="url(#weave)"/>
+    <path d="M104 31q34 14 72 0l-20 84-17 29-24-33Z" fill="#414936"/>
+    <path d="M105 30c8 29 22 59 35 85l-9 38-9-31-30-47 13-8-13-9Zm70 0c-8 29-22 60-35 85l-9 38 18-26 33-52-11-8 15-9Z" fill="url(#lapel)" stroke="#4d5841" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M115 28c13 5 36 6 51 0M83 51q-2 31 1 54m113-54q4 33-1 54M83 105l-7 67m122-67 9 67M88 206q31 4 50-5m0 0q24 11 53 5M140 116l-1 87" fill="none" stroke="#3c4a38" stroke-opacity=".55" stroke-width="1.2"/>
+    <path d="M53 166l18 4m139 0 18-4M87 148l35 3-1 8-34-3Zm72 3 34-3v8l-35 3Zm3-58 25-3v5l-26 4Z" fill="#657256" stroke="#485743" stroke-width="1"/>
+    <g fill="#414732" stroke="#a4a282" stroke-width=".65"><circle cx="139" cy="142" r="3.4"/><circle cx="139" cy="168" r="3.4"/><circle cx="139" cy="190" r="3.25"/><circle cx="55" cy="183" r="2"/><circle cx="225" cy="183" r="2"/></g>
+  </symbol>
+  <symbol id="jeans" viewBox="0 0 280 240">
+    <use href="#jeans-shape" fill="url(#denim)" stroke="#3d5369" stroke-width="1.5"/>
+    <use href="#jeans-shape" fill="url(#weave)"/>
+    <path d="M94 39q46 10 93 0l-2-12q-44 8-89 0Zm-8 30q26-3 35-25m71 25q-26-3-33-25m-14-2v44q-4 10-14 11M80 209q26 4 48 0m24 0q24 3 49-1" fill="none" stroke="#3c566c" stroke-width="1.7"/>
+    <path d="M97 44q44 5 89 0m-93 28q21-6 28-21m66 21q-22-6-28-21M90 77l-6 126m103-126 10 126M88 209q23 3 40 0m29 0q14 3 36-1" fill="none" stroke="#c1ae8f" stroke-width=".9" stroke-dasharray="2 1.6" opacity=".85"/>
+    <path d="M101 31v13m23-10v15m35-16v15m20-17v13" stroke="#3d566b" stroke-width="4" stroke-linecap="round"/>
+    <path d="M102 31v13m23-10v15m35-16v15m20-17v13" stroke="#7e96a7" stroke-width="1" stroke-linecap="round"/>
+    <circle cx="140" cy="38" r="2.8" fill="#c0a087" stroke="#514e4b"/>
+    <path d="M100 83q-5 55-5 81m81-79q7 43 7 86m-78-9 23-5m27 3 23 5" fill="none" stroke="#9baec0" stroke-opacity=".28" stroke-width="3" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="knit" viewBox="0 0 280 240">
+    <use href="#knit-shape" fill="url(#cream)" stroke="#b89f77" stroke-width="1.5"/>
+    <use href="#knit-shape" fill="url(#rib)"/>
+    <path d="M104 37c8-12 63-12 73 0-3 20-17 31-37 31-19 0-33-11-36-31Z" fill="#ceb38b" stroke="#bd9e75"/>
+    <path d="M111 38c13-9 45-9 58 0-7 13-16 16-29 16s-23-4-29-16Z" fill="#ac916e"/>
+    <path d="M104 37c7 14 18 21 36 21s30-7 37-21m-90 130q53 11 107 0m-155-15 33 8m137 0 32-8" fill="none" stroke="#f3e3c2" stroke-width="5" stroke-opacity=".9"/>
+    <path d="M106 49c-9 22-12 39-15 60m84-60c9 22 12 39 15 60m-15-37 1 88M106 72l-1 89" fill="none" stroke="#b79b74" stroke-opacity=".6" stroke-width="1.2"/>
+    <path d="M88 171q51 11 105 0m-151-14 30 8m138 1 29-9" fill="none" stroke="#a98d67" stroke-opacity=".65" stroke-dasharray="1 2" stroke-width="2"/>
+  </symbol>
+  <symbol id="bag" viewBox="0 0 280 240">
+    <path d="M75 112C81 66 94 41 139 40c44-1 60 23 66 70" fill="none" stroke="#683b2a" stroke-width="10" stroke-linecap="round"/>
+    <path d="M76 108C83 64 98 44 139 44s56 22 64 64" fill="none" stroke="#aa7252" stroke-width="2"/>
+    <path d="M75 112C81 66 94 41 139 40c44-1 60 23 66 70" fill="none" stroke="#d49a6f" stroke-opacity=".55" stroke-width=".8" stroke-dasharray="1 2"/>
+    <use href="#bag-shape" fill="url(#leather)" stroke="#6e3a27" stroke-width="1.6"/>
+    <use href="#bag-shape" fill="url(#weave)"/>
+    <path d="M66 108q68 17 146 0l9 35q-26 24-81 24-50 0-81-23Z" fill="url(#leather)" stroke="#763f29" stroke-width="1.3"/>
+    <path d="M65 141q29 21 75 21 48 0 75-21m-164 29q-3 15 14 20 78 13 152 0 16-4 14-20" fill="none" stroke="#dfab85" stroke-opacity=".77" stroke-width="1.1" stroke-dasharray="2 2"/>
+    <path d="M131 155h18v17h-18Z" fill="#754427" stroke="#593022"/>
+    <rect x="130" y="160" rx="2.5" width="20" height="10" fill="none" stroke="#d0a469" stroke-width="2.7"/>
+    <path d="M74 105h11m109 0h11" stroke="#ddad72" stroke-width="2.5" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="shirt" viewBox="0 0 280 240">
+    <path d="m104 34 10-13 26 9 25-9 11 13 36 17c9 4 13 10 15 19l16 109-26 5-24-84 8 97c-18 12-40 15-61 11-24 4-47 0-62-11l9-97-24 84-26-5L53 70c2-9 6-15 15-19Z" fill="url(#white)" stroke="#aebeb6" stroke-width="1.6"/>
+    <path d="m114 21 26 9-18 32-18-27Zm51 0-25 9 18 32 18-27Z" fill="#f9f7ed" stroke="#b8c6be"/>
+    <path d="M140 31v177m6-161v161m-58-109-6-44m111 45 6-45M47 160l23 6m141 0 24-6m-73-83h27v25l-14 5-13-5Z" fill="none" stroke="#b0c0b8"/>
+    <path d="M93 125c4 23 7 39 4 55m87-52c-3 22-6 37-3 58" fill="none" stroke="#fbfaf4" stroke-width="2.5"/>
+    <g fill="#f3f2e9" stroke="#9dad9e"><circle cx="142" cy="62" r="2.2"/><circle cx="142" cy="85" r="2.2"/><circle cx="142" cy="108" r="2.2"/><circle cx="142" cy="131" r="2.2"/><circle cx="142" cy="154" r="2.2"/><circle cx="142" cy="177" r="2.2"/></g>
+  </symbol>
+  <symbol id="trousers" viewBox="0 0 280 240">
+    <path d="M91 27q49 5 98 0l8 37 9 153q-29 5-56 0l-10-117-11 117q-28 6-55 0l9-153Z" fill="url(#charcoal)" stroke="#30373a" stroke-width="1.5"/>
+    <path d="M91 27q49 5 98 0l8 37 9 153q-29 5-56 0l-10-117-11 117q-28 6-55 0l9-153Z" fill="url(#weave)"/>
+    <path d="M88 42q51 6 104 0m-6 7q-6 20 11 26M93 49q6 20-11 26m56-30v49m6-48v36q-1 8-8 9" fill="none" stroke="#252b2d" stroke-width="1.5"/>
+    <path d="M108 47q-8 65-9 161m74-161q8 65 9 161M79 210q24 4 47 0m28 0q21 4 47 0" fill="none" stroke="#a3a7a8" opacity=".43" stroke-width="1.3"/>
+    <path d="M101 33v12m23-10v12m35-12v12m19-14v12" stroke="#68696b" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="140" cy="37" r="2.6" fill="#848681" stroke="#252b2d"/>
+  </symbol>
+  <symbol id="loafers" viewBox="0 0 280 240">
+    <g id="one-shoe" transform="rotate(-14 100 115)">
+      <path d="M70 83c0-24 13-35 31-35s29 11 29 35l7 73c3 24-11 34-37 34s-40-11-37-35Z" fill="#281e1b" stroke="#352721" stroke-width="2"/>
+      <path d="M70 79c0-22 12-33 30-33s30 11 30 33l6 70c2 23-11 32-36 32s-38-9-36-33Z" fill="url(#shoe)" stroke="#322521" stroke-width="1.5"/>
+      <path d="M77 80c0-17 9-25 23-25s23 8 23 25l-3 34H80Z" fill="#211817" stroke="#875c47" stroke-width="1.5"/>
+      <path d="M79 104q22-8 42 0l4 21q-24 10-50 0Z" fill="#694639" stroke="#352521"/>
+      <path d="M77 135q23-7 46 0l4 13q4 21-27 21-32 0-28-21Z" fill="none" stroke="#ad7b60" stroke-width="1.4" stroke-dasharray="2 1.7"/>
+      <path d="M89 117h22m-17-2v4m12-4v4" stroke="#c09364" stroke-width="2.3" stroke-linecap="round"/>
+    </g>
+    <use href="#one-shoe" transform="translate(76 -10) rotate(19 100 110)"/>
+  </symbol>
+  <symbol id="dress" viewBox="0 0 280 240">
+    <path d="m102 24 12-4q9 28 26 36 17-8 26-36l12 4 4 35q-10 25-14 48c-4 23 16 65 32 101-36 15-82 16-120 0 16-36 36-78 32-101q-5-24-14-48Z" fill="url(#wine)" stroke="#6c3343" stroke-width="1.4"/>
+    <path d="M105 36q2 26 34 35 31-11 36-35m-64 51q29 9 58 0m-50 15c6 29-9 70-19 108m31-107c3 36-3 83-6 112m25-112c-3 36 3 83 6 112m6-113c-6 29 9 70 19 108" fill="none" stroke="#c28b8b" stroke-width="1.1" stroke-opacity=".55"/>
+    <path d="M112 96q28 7 56 0m-82 108q52 20 108 0" fill="none" stroke="#512331" stroke-opacity=".53" stroke-width="1.1"/>
+  </symbol>
+</svg>
