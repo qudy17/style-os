@@ -21,6 +21,7 @@ API_URL = "https://api.giga.chat/v1"
 SCOPES = {"GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"}
 AUTH_KEY_VAR = "GIGACHAT_AUTHORIZATION_KEY"
 CA_FILE = Path(__file__).with_name("gigachat-ca.pem")
+IMAGE_LIMIT = 8 * 1024 * 1024
 token_lock = threading.Lock()
 cached_token = ("", 0.0)
 
@@ -66,17 +67,15 @@ def tls_context():
     return context
 
 
-def request_json(url, data, headers):
-    request = urllib.request.Request(url, data, {**headers, "Accept": "application/json"}, method="POST")
+def request_bytes(url, data, headers, *, method, timeout, limit):
+    request = urllib.request.Request(url, data, headers, method=method)
     try:
         opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=tls_context()))
-        with opener.open(request, timeout=35) as response:
-            payload = response.read(1_000_000)
-        if not payload:
-            return {}
-        result = json.loads(payload)
-        if isinstance(result, dict):
-            return result
+        with opener.open(request, timeout=timeout) as response:
+            payload = response.read(limit + 1)
+        if len(payload) > limit:
+            raise AIError("Ответ GigaChat оказался слишком большим.")
+        return payload
     except urllib.error.HTTPError:
         raise
     except urllib.error.URLError as error:
@@ -85,6 +84,16 @@ def request_json(url, data, headers):
         raise AIError("Нет связи с GigaChat. Проверьте интернет и доступность сервиса.") from None
     except (OSError, ValueError):
         raise AIError("Не удалось прочитать ответ GigaChat. Проверьте сеть и попробуйте снова.") from None
+
+
+def request_json(url, data, headers, *, timeout=35):
+    payload = request_bytes(url, data, {**headers, "Accept": "application/json"}, method="POST", timeout=timeout, limit=1_000_000)
+    try:
+        result = json.loads(payload) if payload else {}
+        if isinstance(result, dict):
+            return result
+    except (ValueError, RecursionError):
+        pass
     raise AIError("GigaChat вернул ответ в неожиданном формате.")
 
 
@@ -130,14 +139,11 @@ def access_token(rejected=None):
         return token
 
 
-def api_request(path, data, content_type, action):
+def authorized_call(action, send):
     token = access_token()
     for attempt in range(2):
         try:
-            return request_json(
-                f"{API_URL}{path}", data,
-                {"Authorization": f"Bearer {token}", "Content-Type": content_type},
-            )
+            return send({"Authorization": f"Bearer {token}"})
         except urllib.error.HTTPError as error:
             code = error.code
             error.close()
@@ -154,6 +160,12 @@ def api_request(path, data, content_type, action):
             raise AIError(messages.get(code, f"GigaChat: {action} — ошибка HTTP {code}.")) from None
 
 
+def api_request(path, data, content_type, action, *, timeout=35):
+    return authorized_call(action, lambda headers: request_json(
+        f"{API_URL}{path}", data, {**headers, "Content-Type": content_type}, timeout=timeout,
+    ))
+
+
 def upload_photo(photo):
     boundary = uuid.uuid4().hex
     body = (
@@ -166,6 +178,24 @@ def upload_photo(photo):
     if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", file_id):
         raise AIError("GigaChat не вернул идентификатор фото.")
     return file_id
+
+
+def delete_file(file_id):
+    try:
+        api_request(f"/files/{file_id}/delete", b"", "application/json", "удаление файла")
+    except AIError:
+        logging.getLogger(__name__).warning("Не удалось удалить временный файл из хранилища GigaChat.")
+
+
+def completion_text(payload, *, timeout=35):
+    result = api_request("/chat/completions", json.dumps(payload, ensure_ascii=False).encode(), "application/json", "генерация ответа", timeout=timeout)
+    try:
+        answer = result["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        answer = None
+    if not isinstance(answer, str) or not answer.strip():
+        raise AIError("GigaChat не вернул текст ответа.")
+    return answer
 
 
 def chat(system, content, *, photo=None):
@@ -183,13 +213,7 @@ def chat(system, content, *, photo=None):
             "messages": [{"role": "system", "content": system + " Верни только JSON, без пояснений и разметки."}, user],
             "temperature": 0.1,
         }
-        result = api_request("/chat/completions", json.dumps(payload, ensure_ascii=False).encode(), "application/json", "генерация ответа")
-        try:
-            raw_reply = result["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            raw_reply = None
-        if not isinstance(raw_reply, str) or not raw_reply.strip():
-            raise AIError("GigaChat не вернул текст ответа.")
+        raw_reply = completion_text(payload)
         answer = raw_reply.strip()
         fenced = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", answer, re.IGNORECASE | re.DOTALL)
         try:
@@ -201,7 +225,29 @@ def chat(system, content, *, photo=None):
         return ChatReply(parsed, raw_reply)
     finally:
         if file_id:
-            try:
-                api_request(f"/files/{file_id}/delete", b"", "application/json", "удаление фото")
-            except AIError:
-                logging.getLogger(__name__).warning("Не удалось удалить временное фото из хранилища GigaChat.")
+            delete_file(file_id)
+
+
+def generate_image(prompt):
+    answer = completion_text({
+        "model": os.getenv("GIGACHAT_IMAGE_MODEL", "").strip() or "GigaChat-3-Ultra",
+        "messages": [{"role": "user", "content": prompt}],
+        "function_call": "auto",
+    }, timeout=110)
+    file_id = re.search(r"""<img\b[^>]*?\s+src\s*=\s*["']([a-f0-9-]{36})["']""", answer, re.IGNORECASE)
+    if not file_id:
+        raise AIError("GigaChat не создал изображение. Повторите попытку или проверьте доступность генерации в проекте.")
+    try:
+        result_id = str(uuid.UUID(file_id[1]))
+    except ValueError:
+        raise AIError("GigaChat вернул некорректный идентификатор изображения.") from None
+    try:
+        payload = authorized_call("скачивание изображения", lambda headers: request_bytes(
+            f"{API_URL}/files/{result_id}/content", None, {**headers, "Accept": "application/jpg"},
+            method="GET", timeout=35, limit=IMAGE_LIMIT,
+        ))
+        if not payload.startswith(b"\xff\xd8\xff") or not payload.endswith(b"\xff\xd9"):
+            raise AIError("GigaChat вернул файл не в формате JPEG.")
+        return payload
+    finally:
+        delete_file(result_id)

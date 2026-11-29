@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from http import HTTPStatus
@@ -16,7 +17,7 @@ from photo_import import PhotoImportError, import_photo
 from stylist import (
     CATEGORIES, DEMO, OCCASIONS, PHOTO_LIMIT, STYLES, WARMTH, WEATHER,
     ValidationError, context_fields, item_fields, make_outfits,
-    option, outfit_key, recognize, text,
+    option, outfit_key, recognize, text, visualize_outfit,
 )
 
 
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parent
 COLLECTIONS = {"categories": CATEGORIES, "styles": STYLES, "warmth": WARMTH, "occasions": OCCASIONS, "weather": WEATHER}
 LIMIT = 30
 DEFAULT_PROFILE = {"name": "", "style": "any", "notes": ""}
+visual_lock = threading.Lock()
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -64,6 +66,7 @@ def init_db():
             CREATE TABLE IF NOT EXISTS wardrobe (id TEXT PRIMARY KEY, details TEXT NOT NULL, photo BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY CHECK (id=1), details TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS outfits (id TEXT PRIMARY KEY, details TEXT NOT NULL, saved INTEGER NOT NULL, rating INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS outfit_visuals (id TEXT PRIMARY KEY, item_ids TEXT NOT NULL, image BLOB NOT NULL);
         """)
 
 
@@ -83,6 +86,7 @@ def state_for(connection):
         "profile": profile_for(connection), "ai": ai_ready(), "limit": LIMIT,
         "saved": [json.loads(details) for _, details, saved, _ in entries if saved],
         "ratings": {item_id: rating for item_id, _, _, rating in entries if rating},
+        "visuals": {key: json.loads(ids) for key, ids in connection.execute("SELECT id, item_ids FROM outfit_visuals")},
     }
 
 
@@ -101,24 +105,49 @@ def read_photo(value):
     return photo
 
 
-def update_outfit(connection, body):
-    ids = body.get("item_ids")
+def outfit_items(connection, ids, *, allow_demo=False):
     if not isinstance(ids, list) or not 1 <= len(ids) <= 5 or not all(isinstance(value, str) for value in ids):
-        raise ValidationError("Некорректный комплект.")
-    real_ids = {item['id'] for item in items_for(connection)}
-    demo_ids = {item['id'] for item in DEMO}
-    if len(set(ids)) != len(ids) or not (set(ids) <= real_ids or set(ids) <= demo_ids):
+        raise ValidationError("Выберите от одной до пяти вещей.")
+    own = {item["id"]: item for item in items_for(connection)}
+    demo = {item["id"]: item for item in DEMO}
+    collection = demo if allow_demo and set(ids) <= demo.keys() else own
+    if len(set(ids)) != len(ids) or not set(ids) <= collection.keys():
         raise ValidationError("Некоторые вещи уже недоступны.")
-    key = outfit_key(ids)
+    return [collection[item_id] for item_id in ids]
+
+
+def validate_outfit_base(items):
+    categories = {item["category"] for item in items}
+    if "dress" not in categories and not {"top", "bottom"} <= categories:
+        raise ValidationError("Выберите платье или пару «базовый верх + низ».")
+
+
+def manual_outfit(ids, title):
+    return {
+        "id": outfit_key(ids), "item_ids": ids, "title": text(title, 90) or "Мой образ",
+        "reason": "", "tip": "", "context": None, "source": "manual",
+    }
+
+
+def update_outfit(connection, body):
+    source = option(body.get("source"), {"rules", "ai", "manual"}, "Источник")
     action = option(body.get("action"), {"save", "unsave", "like", "dislike", "reset"}, "Действие")
+    ids = body.get("item_ids")
+    items = outfit_items(connection, ids, allow_demo=source != "manual")
+    key = outfit_key(ids)
     existing = connection.execute("SELECT details, saved, rating FROM outfits WHERE id=?", (key,)).fetchone()
     previous_details, saved, rating = existing if existing else (None, 0, 0)
-    outfit = {
-        "id": key, "item_ids": ids, "title": text(body.get("title"), 90) or "Мой образ",
-        "reason": text(body.get("reason"), 480), "tip": text(body.get("tip"), 400),
-        "context": context_fields(body.get("context") if isinstance(body.get("context"), dict) else {}),
-        "source": option(body.get("source"), {"rules", "ai"}, "Источник"),
-    }
+    if source == "manual":
+        if action == "save":
+            validate_outfit_base(items)
+        outfit = manual_outfit(ids, body.get("title"))
+    else:
+        outfit = {
+            "id": key, "item_ids": ids, "title": text(body.get("title"), 90) or "Мой образ",
+            "reason": text(body.get("reason"), 480), "tip": text(body.get("tip"), 400),
+            "context": context_fields(body.get("context") if isinstance(body.get("context"), dict) else {}),
+            "source": source,
+        }
     if action in {"save", "unsave"}:
         saved = int(action == "save")
     else:
@@ -128,6 +157,57 @@ def update_outfit(connection, body):
     else:
         details = previous_details if previous_details and action != "save" else json.dumps(outfit, ensure_ascii=False)
         connection.execute("INSERT INTO outfits VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET details=excluded.details, saved=excluded.saved, rating=excluded.rating", (key, details, saved, rating))
+
+
+def visual_inputs(connection, ids):
+    placeholders = ",".join("?" for _ in ids)
+    rows = {
+        item_id: (details, photo) for item_id, details, photo in
+        connection.execute(f"SELECT id, details, photo FROM wardrobe WHERE id IN ({placeholders})", ids)
+    }
+    return [rows[item_id] for item_id in ids if item_id in rows]
+
+
+def clear_item_visuals(connection, item_id):
+    keys = [(key,) for key, ids in connection.execute("SELECT id, item_ids FROM outfit_visuals") if item_id in json.loads(ids)]
+    connection.executemany("DELETE FROM outfit_visuals WHERE id=?", keys)
+
+
+def create_visual(ids, *, refresh=False):
+    if (
+        not isinstance(ids, list) or not 1 <= len(ids) <= 5
+        or any(not isinstance(item_id, str) or not re.fullmatch(r"[a-f0-9]{32}", item_id) for item_id in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ValidationError("Визуализация доступна для образов из ваших вещей с фото.")
+    key = outfit_key(ids)
+    if not refresh:
+        with db() as connection:
+            if connection.execute("SELECT 1 FROM outfit_visuals WHERE id=?", (key,)).fetchone():
+                return key
+    if not visual_lock.acquire(blocking=False):
+        return None
+    try:
+        with db() as connection:
+            if not refresh and connection.execute("SELECT 1 FROM outfit_visuals WHERE id=?", (key,)).fetchone():
+                return key
+            original = visual_inputs(connection, ids)
+        if len(original) != len(ids):
+            raise ValidationError("Некоторые вещи уже недоступны. Подберите образ заново.")
+        items = [(json.loads(details), photo) for details, photo in original]
+        validate_outfit_base([item for item, _ in items])
+        image = visualize_outfit(items)
+        with db() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if visual_inputs(connection, ids) != original:
+                raise ValidationError("Вещи изменились во время генерации. Подберите образ заново.")
+            connection.execute(
+                "INSERT INTO outfit_visuals VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET item_ids=excluded.item_ids, image=excluded.image",
+                (key, json.dumps(ids), image),
+            )
+        return key
+    finally:
+        visual_lock.release()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -184,6 +264,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_content(HTTPStatus.OK, row[0], "image/jpeg")
                 else:
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "Фото не найдено."})
+            elif method == "GET" and (match := re.fullmatch(r"/api/visuals/([a-f0-9]{24})", path)):
+                with db() as connection:
+                    row = connection.execute("SELECT image FROM outfit_visuals WHERE id=?", (match[1],)).fetchone()
+                if row:
+                    self.send_content(HTTPStatus.OK, row[0], "image/jpeg")
+                else:
+                    self.send_json(HTTPStatus.NOT_FOUND, {"error": "Визуализация не найдена."})
             elif method == "POST" and path == "/api/import-photo":
                 photo, kind = import_photo(self.read_json().get("url"))
                 self.send_content(HTTPStatus.OK, photo, kind)
@@ -198,6 +285,12 @@ class Handler(BaseHTTPRequestHandler):
                     profile = profile_for(connection)
                     ratings = {key: (json.loads(details)["item_ids"], rating) for key, details, rating in connection.execute("SELECT id, details, rating FROM outfits WHERE rating != 0")}
                 self.send_json(HTTPStatus.OK, make_outfits(wardrobe, context, profile, ratings, 1 if body.get("quick") is True else 3))
+            elif method == "POST" and path == "/api/outfits/manual":
+                body = self.read_json()
+                ids = body.get("item_ids")
+                with db() as connection:
+                    validate_outfit_base(outfit_items(connection, ids))
+                self.send_json(HTTPStatus.OK, manual_outfit(ids, body.get("title")))
             elif method == "POST" and path == "/api/outfits/action":
                 body = self.read_json()
                 with db() as connection:
@@ -205,6 +298,13 @@ class Handler(BaseHTTPRequestHandler):
                     update_outfit(connection, body)
                     result = state_for(connection)
                 self.send_json(HTTPStatus.OK, result)
+            elif method == "POST" and path == "/api/visuals":
+                body = self.read_json()
+                visual_id = create_visual(body.get("item_ids"), refresh=body.get("refresh") is True)
+                if visual_id:
+                    self.send_json(HTTPStatus.OK, {"id": visual_id})
+                else:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": "Уже создаётся другой образ на манекене. Дождитесь результата."})
             elif method == "PUT" and path == "/api/profile":
                 body = self.read_json()
                 profile = {"name": text(body.get("name"), 36), "style": option(body.get("style"), STYLES, "Стиль"), "notes": text(body.get("notes"), 280)}
@@ -252,9 +352,11 @@ class Handler(BaseHTTPRequestHandler):
                     photo_url = f"/api/photos/{item_id}?v={uuid.uuid4().hex[:8]}"
                 item = {**item_fields(body), "id": item_id, "photo": photo_url}
                 connection.execute("UPDATE wardrobe SET details=?, photo=COALESCE(?, photo) WHERE id=?", (json.dumps(item, ensure_ascii=False), photo, item_id))
+                clear_item_visuals(connection, item_id)
                 result, code = item, HTTPStatus.OK
             else:
                 connection.execute("DELETE FROM wardrobe WHERE id=?", (item_id,))
+                clear_item_visuals(connection, item_id)
                 invalid = [(key,) for key, details in connection.execute("SELECT id, details FROM outfits") if item_id in json.loads(details)["item_ids"]]
                 connection.executemany("DELETE FROM outfits WHERE id=?", invalid)
                 result, code = state_for(connection), HTTPStatus.OK

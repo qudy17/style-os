@@ -50,7 +50,16 @@ let resultWarning = '';
 let generationError = '';
 let generating = false;
 let revision = 0;
+let stylistMode = 'auto';
+const draftIds = new Set();
+let draftTitle = '';
+let draftOutfit = null;
+let draftError = '';
+let draftBusy = false;
 let outfitBusy = false;
+let visualBusy = '';
+const visualErrors = new Map();
+const visualVersions = new Map();
 let selectedPhoto = '';
 let photoVersion = 0;
 let returnFocus;
@@ -176,7 +185,7 @@ function renderWardrobe() {
   return titleBlock('01 / МОЯ КОЛЛЕКЦИЯ', 'Гардероб', 'Соберите цифровую копию шкафа и находите новые сочетания.', scopeToggle()) +
     '<div class="info-strip">' + icon('info') + '<p>' + (isDemo
       ? '<strong>Это пример гардероба.</strong> Демо-вещи не попадут в подборки из вашей одежды.'
-      : '<strong>' + state.items.length + ' из ' + state.limit + ' вещей.</strong> Для первых образов хватит платья или пары «верх + низ».') + '</p></div>' +
+      : '<strong>' + state.items.length + ' из ' + state.limit + ' вещей.</strong> Для первых образов хватит платья или пары «базовый верх + низ».') + '</p></div>' +
     (items.length ? '<div class="filter-row" role="group" aria-label="Категории">' + tabs.map(([key, label]) =>
       button(label + ' <small>' + (key === 'all' ? items.length : counts[key]) + '</small>', 'filter', null, 'filter', 'data-key="' + key + '" aria-pressed="' + (filter === key) + '"')
     ).join('') + '</div>' : '') +
@@ -187,21 +196,48 @@ function formatTemperature(degrees) {
   return (degrees > 0 ? '+' : '') + degrees + ' °C';
 }
 
-function outfitCard(outfit, index, lookup) {
+function outfitVisual(outfit, isDemo) {
+  const hasVisual = Object.hasOwn(state.visuals, outfit.id);
+  let preview = '';
+  if (hasVisual) {
+    const version = visualVersions.get(outfit.id);
+    const url = '/api/visuals/' + escapeHtml(outfit.id) + (version ? '?v=' + version : '');
+    preview = '<figure class="mannequin"><a href="' + url + '" target="_blank" rel="noopener" aria-label="Открыть изображение образа на манекене">' +
+      '<img src="' + url + '" alt="Образ на манекене: ' + escapeHtml(outfit.title) + '" loading="lazy"></a>' +
+      '<figcaption>' + badge('GigaChat') + ' <span>Визуализация по фото вещей. Детали могут отличаться.</span></figcaption></figure>';
+  }
+  if (isDemo || !state.ai) return preview;
+  const loading = visualBusy === outfit.id;
+  const error = visualErrors.get(outfit.id);
+  const label = loading ? 'Создаём изображение…' : hasVisual ? 'Сгенерировать заново' : 'Показать на манекене';
+  return preview + '<div class="mannequin-actions">' + button(label,
+    'visualize', 'sparkle', 'secondary', visualBusy ? 'disabled' : '') +
+    (loading ? '<p class="form-hint" role="status">GigaChat анализирует фото вещей и рисует образ. Это может занять минуту или дольше.</p>' : '') +
+    (error ? '<p class="form-error" role="alert">' + escapeHtml(error) + '</p>' : '') + '</div>';
+}
+
+function outfitCard(outfit, index, lookup, draft = false) {
   const items = outfit.item_ids.map((id) => lookup.get(id)).filter(Boolean);
-  const isSaved = state.saved.some((entry) => entry.id === outfit.id);
+  const saved = state.saved.find((entry) => entry.id === outfit.id);
   const rating = state.ratings[outfit.id] || 0;
   const isDemo = items.every((item) => item.art);
+  const isManual = outfit.source === 'manual';
+  const draftSaved = saved?.source === 'manual' && saved.title === outfit.title;
   return '<article class="outfit-card" data-outfit="' + escapeHtml(outfit.id) + '"><div class="outfit-visual"><div class="collage collage-' + items.length + '">' +
     items.map((item) => media(item)).join('') + '</div><span class="outfit-index">ОБРАЗ ' + String(index + 1).padStart(2, '0') + '</span>' +
-    '<div class="outfit-save">' + miniButton(isSaved ? 'Убрать из сохранённого' : 'Сохранить образ', 'save-outfit', 'heart', isSaved) + '</div></div>' +
-    '<div class="outfit-copy"><div class="outfit-tags">' + badge(state.options.occasions[outfit.context.occasion]) + badge(formatTemperature(outfit.context.temperature)) +
-    (outfit.context.weather !== 'clear' ? badge(state.options.weather[outfit.context.weather]) : '') +
+    (draft ? '' : '<div class="outfit-save">' + miniButton(saved ? 'Убрать из сохранённого' : 'Сохранить образ', 'save-outfit', 'heart', Boolean(saved)) + '</div>') + '</div>' +
+    '<div class="outfit-copy"><div class="outfit-tags">' + (isManual ? badge('Собран вручную') :
+      badge(state.options.occasions[outfit.context.occasion]) + badge(formatTemperature(outfit.context.temperature)) +
+      (outfit.context.weather !== 'clear' ? badge(state.options.weather[outfit.context.weather]) : '')) +
     (outfit.source === 'ai' ? badge('GigaChat') : '') + (isDemo ? badge('Демо') : '') + '</div><h3>' + escapeHtml(outfit.title) + '</h3>' +
-    '<p class="outfit-reason">' + escapeHtml(outfit.reason) + '</p>' +
+    (outfit.reason ? '<p class="outfit-reason">' + escapeHtml(outfit.reason) + '</p>' : '') +
     '<ul class="item-list" aria-label="Вещи в образе">' + items.map((item) => '<li>' + escapeHtml(item.name) + '</li>').join('') + '</ul>' +
     (outfit.tip ? '<p class="outfit-tip">' + icon('info') + '<span>' + escapeHtml(outfit.tip) + '</span></p>' : '') +
-    '<div class="outfit-feedback"><span>Подходит вам?</span>' + miniButton('Нравится', 'like-outfit', 'up', rating === 1) + miniButton('Не подходит', 'dislike-outfit', 'down', rating === -1) + '</div></div></article>';
+    outfitVisual(outfit, isDemo) +
+    (draft ? '<div class="draft-save">' + button(draftSaved ? 'Образ сохранён' : saved ? 'Обновить сохранённый образ' : 'Сохранить образ',
+      'save-draft', draftSaved ? 'check' : 'heart', 'primary', draftSaved ? 'disabled' : '') + '</div>' : '') +
+    (isManual ? '' : '<div class="outfit-feedback"><span>Подходит вам?</span>' + miniButton('Нравится', 'like-outfit', 'up', rating === 1) + miniButton('Не подходит', 'dislike-outfit', 'down', rating === -1) + '</div>') +
+    '</div></article>';
 }
 
 function renderOutfits(collection) {
@@ -209,11 +245,56 @@ function renderOutfits(collection) {
   return '<div class="outfit-grid">' + collection.map((outfit, index) => outfitCard(outfit, index, lookup)).join('') + '</div>';
 }
 
+function draftReady() {
+  const categories = new Set(state.items.filter((item) => draftIds.has(item.id)).map((item) => item.category));
+  return categories.has('dress') || (categories.has('top') && categories.has('bottom'));
+}
+
+function renderDraftPreview() {
+  if (!draftOutfit) return '';
+  return '<div class="section-heading"><div><h2 id="draft-preview-title">Ваш образ</h2></div></div>' +
+    outfitCard(draftOutfit, 0, allItems(), true);
+}
+
+function draftOption(item) {
+  const checked = draftIds.has(item.id);
+  return '<label class="draft-item"><input type="checkbox" name="draft-item" value="' + escapeHtml(item.id) + '"' +
+    (checked ? ' checked' : draftIds.size >= 5 ? ' disabled' : '') + '>' + media(item) +
+    '<span class="draft-item-name">' + escapeHtml(item.name) + '</span></label>';
+}
+
+function renderManualStylist() {
+  if (!state.items.length) {
+    return empty('hanger', 'В гардеробе пока пусто', 'Добавьте фото вещей, чтобы собрать из них образ.', button('Добавить вещь', 'add', 'plus'));
+  }
+  const groups = Object.entries(state.options.categories).map(([category, label]) => {
+    const items = state.items.filter((item) => item.category === category);
+    return items.length ? '<fieldset class="draft-group"><legend>' + escapeHtml(label) + '</legend><div class="draft-grid">' +
+      items.map(draftOption).join('') + '</div></fieldset>' : '';
+  }).join('');
+  return '<form id="draft-form" class="stylist-form"><div class="form-intro"><span class="form-icon">' + icon('hanger') +
+    '</span><div><h2>Выберите вещи</h2><p>Возьмите платье или пару «базовый верх + низ». Можно добавить верхний слой, обувь и аксессуары — всего до пяти вещей.</p></div></div>' +
+    '<label class="draft-title">Название образа <small>(необязательно)</small><input name="draft-title" maxlength="90" placeholder="Например, выходной в городе" value="' +
+    escapeHtml(draftTitle) + '"></label><div class="draft-groups">' + groups + '</div>' +
+    '<p class="form-hint" id="draft-count" role="status">Выбрано ' + draftIds.size + ' из 5</p><p class="form-error" role="alert">' + escapeHtml(draftError) + '</p>' +
+    '<div class="form-actions"><button type="submit" class="button primary"' + (!draftReady() || draftBusy ? ' disabled' : '') + '>' +
+    icon('check') + ' Собрать образ</button>' + button('Очистить выбор', 'clear-draft', null, 'secondary', draftIds.size ? '' : 'disabled') + '</div></form>' +
+    '<p class="form-hint">' + (state.ai ? 'Сборка и сохранение работают локально. Фото отправятся в GigaChat только по кнопке «Показать на манекене».'
+      : 'Сборка и сохранение работают локально. Для манекена подключите GigaChat в .env.') + '</p>' +
+    '<section class="collection draft-preview" id="draft-preview">' + renderDraftPreview() + '</section>';
+}
+
 function renderStylist() {
   const {occasions, weather} = state.options;
   const isDemo = activeScope() === 'demo';
   const ready = currentItems().some((item) => item.category === 'dress') || ['top', 'bottom'].every((cat) => currentItems().some((item) => item.category === cat));
-  return titleBlock('02 / ПОДБОР ОБРАЗОВ', 'Стилист', 'Задайте контекст дня — мы соберём сочетания из выбранного гардероба.', scopeToggle()) +
+  const modes = '<div class="segmented stylist-modes" role="group" aria-label="Режим сборки образа">' +
+    button('Автоподбор', 'stylist-auto', null, 'segment', 'aria-pressed="' + (stylistMode === 'auto') + '"') +
+    button('Собрать вручную', 'stylist-manual', null, 'segment', 'aria-pressed="' + (stylistMode === 'manual') + '"') + '</div>';
+  if (stylistMode === 'manual') {
+    return titleBlock('02 / ПОДБОР ОБРАЗОВ', 'Стилист', 'Соберите своё сочетание и посмотрите, как оно выглядит на манекене.') + modes + renderManualStylist();
+  }
+  return titleBlock('02 / ПОДБОР ОБРАЗОВ', 'Стилист', 'Задайте контекст дня — мы соберём сочетания из выбранного гардероба.', scopeToggle()) + modes +
     '<form id="stylist-form" class="stylist-form"><div class="form-intro"><span class="form-icon">' + icon('sparkle') + '</span><div><h2>Что у вас сегодня?</h2><p>' +
     (isDemo ? 'Подбор идёт по демоколлекции.' : 'Подбор идёт по вашим вещам.') + ' Погоду можно задать вручную.</p></div></div>' +
     '<div class="form-grid context-fields"><label>Повод<select name="occasion">' + selectOptions(occasions, context.occasion) + '</select></label>' +
@@ -222,7 +303,9 @@ function renderStylist() {
     '<label>Пожелания <small>необязательно · для ИИ</small><textarea name="notes" rows="2" maxlength="280" placeholder="Например: утром встреча, вечером ужин">' + escapeHtml(context.notes) + '</textarea></label>' +
     '<div class="form-actions"><button type="submit" class="button primary" name="mode" value="full"' + (!ready || generating ? ' disabled' : '') + '>' + icon('sparkle') + ' Подобрать образы</button>' +
     '<button type="submit" class="button secondary" name="mode" value="quick"' + (!ready || generating ? ' disabled' : '') + '>' + icon('bolt') + ' Быстрые сборы</button></div>' +
-    (!ready ? '<p class="form-hint">Для подбора добавьте платье или пару «верх + низ».</p>' : '') + '</form>' +
+    (!ready ? '<p class="form-hint">Для подбора добавьте платье или пару «базовый верх + низ».</p>' : '') + '</form>' +
+    '<p class="form-hint">' + (isDemo ? 'Визуализация на манекене доступна для образов из ваших фото.' : state.ai
+      ? 'По кнопке «Показать на манекене» фото вещей в образе отправятся в GigaChat.' : 'Для визуализации на манекене подключите GigaChat в .env.') + '</p>' +
     (generationError ? '<div class="info-strip is-error" role="alert">' + icon('info') + '<p>' + escapeHtml(generationError) + '</p></div>' : '') +
     (resultWarning ? '<div class="info-strip" role="status">' + icon('info') + '<p>' + escapeHtml(resultWarning) + '</p></div>' : '') +
     '<section class="collection" aria-labelledby="results-title" aria-busy="' + generating + '"><div class="section-heading"><div><h2 id="results-title">Подборка</h2></div></div>' +
@@ -250,10 +333,14 @@ function redrawResults() {
   const page = currentPage();
   const focusedButton = document.activeElement.closest('[data-outfit] button');
   const focusedCard = focusedButton?.closest('[data-outfit]');
-  const holder = page === 'stylist' ? $('.collection', content) : content;
-  if (!holder) return;
-  if (page === 'stylist' && results.length) $('.outfit-grid', holder).outerHTML = renderOutfits(results);
-  if (page === 'saved') holder.innerHTML = renderSaved();
+  if (page === 'stylist' && stylistMode === 'manual') {
+    const preview = $('#draft-preview');
+    if (preview) preview.innerHTML = renderDraftPreview();
+  } else if (page === 'stylist' && results.length) {
+    const grid = $('.outfit-grid', content);
+    if (grid) grid.outerHTML = renderOutfits(results);
+  }
+  if (page === 'saved') content.innerHTML = renderSaved();
   if (focusedCard) {
     const target = $('[data-outfit="' + focusedCard.dataset.outfit + '"] [data-action="' + focusedButton.dataset.action + '"]');
     (target || content).focus({preventScroll: true});
@@ -306,10 +393,11 @@ function openItem(item) {
       '<p class="form-hint">Заполните карточку вручную. Для распознавания подключите GigaChat в .env.</p>') +
     '<details class="recognition-response" hidden><summary>Ответ GigaChat</summary><pre tabindex="0"></pre></details>' +
     '<div class="form-grid item-fields"><label class="span-two">Название<input name="name" required maxlength="70" placeholder="Например, льняная рубашка" value="' + escapeHtml(item?.name) + '"></label>' +
-    '<label>Категория<select name="category">' + selectOptions(categories, item?.category || 'top') + '</select></label>' +
+    '<label>Категория<select name="category" aria-describedby="category-hint">' + selectOptions(categories, item?.category || 'top') + '</select></label>' +
     '<label>Цвет<input name="color" maxlength="40" placeholder="Например, белый" value="' + escapeHtml(item?.color) + '"></label>' +
     '<label>Теплота<select name="warmth">' + selectOptions(warmth, item?.warmth || 'medium') + '</select></label>' +
-    '<label>Стиль<select name="style">' + selectOptions(styles, item?.style || 'any') + '</select></label></div>' +
+    '<label>Стиль<select name="style">' + selectOptions(styles, item?.style || 'any') + '</select></label>' +
+    '<p class="form-hint span-two" id="category-hint"><strong>Базовый верх</strong> — футболка, рубашка или джемпер. <strong>Верхний слой</strong> — то, что обычно надеваете поверх: например, кардиган, жакет или куртка.</p></div>' +
     '<p class="form-error" role="alert"></p><div class="form-actions dialog-actions">' +
     (item ? button('Удалить', 'delete', 'trash', 'danger') : '') +
     '<button class="button primary" type="submit">' + icon('check') + ' Сохранить вещь</button></div></form>');
@@ -475,7 +563,7 @@ async function generate(form, quick) {
     if (owner === revision) generationError = error.message;
   } finally {
     generating = false;
-    if (currentPage() === 'stylist') {
+    if (currentPage() === 'stylist' && stylistMode === 'auto') {
       render();
       if (owner === revision && results.length) {
         const target = $('#results-title');
@@ -487,13 +575,68 @@ async function generate(form, quick) {
   }
 }
 
+function visibleOutfit(trigger) {
+  const id = trigger.closest('[data-outfit]').dataset.outfit;
+  if (currentPage() === 'saved') return state.saved.find((entry) => entry.id === id);
+  if (stylistMode === 'manual') return draftOutfit?.id === id ? draftOutfit : null;
+  return results.find((entry) => entry.id === id);
+}
+
+function updateDraftControls() {
+  const form = $('#draft-form');
+  if (!form) return;
+  for (const input of form.querySelectorAll('[name="draft-item"]')) {
+    input.checked = draftIds.has(input.value);
+    input.disabled = !input.checked && draftIds.size >= 5;
+  }
+  $('#draft-count', form).textContent = 'Выбрано ' + draftIds.size + ' из 5';
+  $('[type="submit"]', form).disabled = draftBusy || !draftReady();
+  $('[data-action="clear-draft"]', form).disabled = !draftIds.size;
+  fieldError(form, draftError);
+}
+
+function clearDraftPreview() {
+  draftOutfit = null;
+  draftError = '';
+}
+
+function draftName() {
+  return draftTitle.trim() || 'Мой образ';
+}
+
+async function buildDraft() {
+  if (draftBusy || !draftReady()) return;
+  const ids = [...draftIds];
+  draftBusy = true;
+  clearDraftPreview();
+  updateDraftControls();
+  redrawResults();
+  try {
+    const outfit = await api('outfits/manual', 'POST', {item_ids: ids, title: draftName()});
+    if (ids.length === draftIds.size && ids.every((id) => draftIds.has(id))) {
+      draftOutfit = {...outfit, title: draftName()};
+    }
+  } catch (error) {
+    draftError = error.message;
+  } finally {
+    draftBusy = false;
+    updateDraftControls();
+    redrawResults();
+    const heading = $('#draft-preview-title');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({preventScroll: true});
+      heading.scrollIntoView({block: 'start'});
+    }
+  }
+}
+
 async function actOnOutfit(action, trigger) {
   if (outfitBusy) return;
-  const id = trigger.closest('[data-outfit]').dataset.outfit;
-  const outfit = [...(currentPage() === 'saved' ? state.saved : results)].find((entry) => entry.id === id);
+  const outfit = visibleOutfit(trigger);
   if (!outfit) return;
   const active = trigger.getAttribute('aria-pressed') === 'true';
-  const next = action === 'save' ? (active ? 'unsave' : 'save') : (active ? 'reset' : action);
+  const next = action === 'store' ? 'save' : action === 'save' ? (active ? 'unsave' : 'save') : (active ? 'reset' : action);
   outfitBusy = true;
   try {
     const response = await api('outfits/action', 'POST', {...outfit, action: next});
@@ -505,6 +648,32 @@ async function actOnOutfit(action, trigger) {
     notify(error.message, true);
   } finally {
     outfitBusy = false;
+  }
+}
+
+async function showMannequin(trigger) {
+  if (visualBusy) return;
+  const outfit = visibleOutfit(trigger);
+  if (!outfit) return;
+  const id = outfit.id;
+  const refresh = Object.hasOwn(state.visuals, id);
+  const referenceSnapshot = () => JSON.stringify(outfit.item_ids.map((itemId) => state.items.find((item) => item.id === itemId)));
+  const before = referenceSnapshot();
+  visualBusy = id;
+  visualErrors.delete(id);
+  redrawResults();
+  try {
+    const visual = await api('visuals', 'POST', {item_ids: outfit.item_ids, refresh});
+    if (before === referenceSnapshot()) {
+      state.visuals[visual.id] = outfit.item_ids;
+      visualVersions.set(visual.id, (visualVersions.get(visual.id) || 0) + 1);
+      notify('Изображение образа готово.');
+    }
+  } catch (error) {
+    visualErrors.set(id, error.message);
+  } finally {
+    visualBusy = '';
+    redrawResults();
   }
 }
 
@@ -541,10 +710,27 @@ document.addEventListener('click', (event) => {
     $('[data-action="filter"][data-key="' + filter + '"]')?.focus({preventScroll: true});
   } else if (action === 'scope-own' || action === 'scope-demo') {
     setScope(action.slice(6), action);
+  } else if (action === 'stylist-auto' || action === 'stylist-manual') {
+    const mode = action === 'stylist-manual' ? 'manual' : 'auto';
+    if (mode !== stylistMode) {
+      stylistMode = mode;
+      render();
+      $('[data-action="' + action + '"]', content)?.focus({preventScroll: true});
+    }
+  } else if (action === 'clear-draft') {
+    draftIds.clear();
+    clearDraftPreview();
+    updateDraftControls();
+    redrawResults();
+    $('[name="draft-item"]', content)?.focus({preventScroll: true});
+  } else if (action === 'save-draft') {
+    actOnOutfit('store', trigger);
   } else if (action === 'analyze') {
     analyzePhoto(trigger);
   } else if (action === 'import-photo') {
     importPhoto(trigger);
+  } else if (action === 'visualize') {
+    showMannequin(trigger);
   } else if (action.endsWith('-outfit')) {
     actOnOutfit(action.split('-')[0], trigger);
   } else if (action === 'delete') {
@@ -552,6 +738,7 @@ document.addEventListener('click', (event) => {
     const form = trigger.form;
     commitDialog(form, async () => {
       state = await api('items/' + form.dataset.id, 'DELETE');
+      if (draftIds.delete(form.dataset.id)) clearDraftPreview();
       filter = 'all';
       invalidateResults();
       notify('Вещь удалена.');
@@ -561,11 +748,25 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener('input', (event) => {
   if (event.target.form?.id === 'stylist-form') keepContext(event.target.form);
+  if (event.target.name === 'draft-title') {
+    draftTitle = event.target.value;
+    if (draftOutfit) {
+      draftOutfit = {...draftOutfit, title: draftName()};
+      redrawResults();
+    }
+  }
 });
 
 document.addEventListener('change', (event) => {
   if (event.target.id === 'photo-file') updatePhoto(event.target);
   if (event.target.form?.id === 'stylist-form') keepContext(event.target.form);
+  if (event.target.name === 'draft-item') {
+    if (event.target.checked && draftIds.size < 5) draftIds.add(event.target.value);
+    else if (!event.target.checked) draftIds.delete(event.target.value);
+    clearDraftPreview();
+    updateDraftControls();
+    redrawResults();
+  }
 });
 
 document.addEventListener('keydown', (event) => {
@@ -581,6 +782,8 @@ document.addEventListener('submit', (event) => {
   if (form.id === 'stylist-form') {
     keepContext(form);
     generate(form, event.submitter?.value === 'quick');
+  } else if (form.id === 'draft-form') {
+    buildDraft();
   } else if (form.id === 'profile-form') {
     const fields = Object.fromEntries(new FormData(form));
     commitDialog(form, async () => {
@@ -597,6 +800,12 @@ document.addEventListener('submit', (event) => {
     commitDialog(form, async () => {
       const item = await api(itemId ? 'items/' + itemId : 'items', itemId ? 'PUT' : 'POST', fields);
       state.items = itemId ? state.items.map((entry) => entry.id === itemId ? item : entry) : [item, ...state.items];
+      if (itemId) {
+        if (draftIds.has(itemId)) clearDraftPreview();
+        for (const [key, ids] of Object.entries(state.visuals)) {
+          if (ids.includes(itemId)) delete state.visuals[key];
+        }
+      }
       scope = 'own';
       filter = 'all';
       invalidateResults();
