@@ -61,6 +61,14 @@ h1, h2, h3 { color: var(--ink); }
 .breadcrumbs .icon { width: 12px; }
 .topbar .mobile-profile { display: none; }
 .content { max-width: 1410px; margin: 0 auto; padding: 34px clamp(26px, 4vw, 64px) 60px; }
+.signed-out .sidebar, .signed-out .topbar { display: none; }
+.signed-out .workspace { margin-left: 0; }
+.signed-out .content { min-height: 100dvh; display: grid; place-items: center; padding: 18px; }
+.auth-card { width: min(100%, 440px); padding: clamp(18px, 6vw, 36px); background: var(--surface); border: 1px solid var(--stroke); border-radius: 18px; }
+.auth-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.auth-card h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 36px); line-height: 1.15; }
+.auth-form { display: grid; gap: 12px; margin-top: 16px; }
+.auth-form .button { width: 100%; }
 .page-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin-bottom: 27px; }
 .eyebrow { color: #526c50; font-size: 10px; font-weight: 800; letter-spacing: .16em; display: flex; align-items: center; gap: 8px; line-height: 1.5; }
 .eyebrow span { display: block; width: 17px; height: 1px; background: #71856b; }
@@ -148,6 +156,17 @@ h1, h2, h3 { color: var(--ink); }
 
 .stylist-form { background: var(--surface); border: 1px solid var(--stroke); border-radius: 16px; padding: clamp(17px, 2.7vw, 28px); }
 .stylist-modes { margin-bottom: 14px; }
+.weather-panel { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; padding: 12px; border: 1px solid var(--stroke); border-radius: 12px; background: var(--surface); }
+.weather-summary { flex: 1 1 175px; min-width: 0; }
+.weather-summary strong, .weather-summary p { overflow-wrap: anywhere; }
+.weather-summary p { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.weather-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.weather-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 6px 0 12px; }
+.city-search { display: flex; align-items: end; gap: 8px; margin-bottom: 8px; }
+.city-search label { flex: 1; min-width: 0; }
+.city-results { display: grid; gap: 6px; }
+.city-results .button { width: 100%; justify-content: flex-start; text-align: left; }
+.account-actions [data-action='logout'] { margin-right: auto; }
 .draft-title { max-width: 380px; }
 .draft-groups { display: grid; gap: 15px; margin: 16px 0; }
 .draft-group { min-width: 0; margin: 0; padding: 0; border: 0; }

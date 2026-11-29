@@ -133,7 +133,9 @@ def visualize_outfit(items_with_photos):
         "Для рукавов укажи, где заканчивается манжета; рукав, скрытый за краем кадра, не считай коротким. "
         "Для нижнего края вещи укажи точку, где кончается подол или штанина, а не где проходит пояс. "
         'Верни JSON с полями "type" (тип по-русски), "sleeves", "hem" и "description" '
-        '(кратко по-русски: цвет, крой, вырез, фактура и узор). '
+        '(подробно по-русски: оттенок, расположение цветовых блоков и рисунка, посадка, силуэт, форма выреза или воротника, '
+        'фактура, видимые застёжки, карманы и отделка). Для обуви и аксессуаров опиши форму и характерные детали. '
+        'Указывай конкретные признаки, чтобы вещь можно было нарисовать без исходного фото. '
         f"Допустимые значения sleeves: {SLEEVE_LENGTHS}; unknown — не видно, na — неприменимо. "
         f"Для hem используй ключи {HEM_LENGTHS}; unknown — не видно, na — неприменимо. "
         "Заполни отдельные поля длины, а не только общее описание."
@@ -142,7 +144,7 @@ def visualize_outfit(items_with_photos):
     for index, (item, photo) in enumerate(items_with_photos, start=1):
         card = {"name": item["name"], "category": CATEGORIES[item["category"]], "color": item["color"]}
         reply = chat(analysis_prompt, json.dumps(card, ensure_ascii=False), photo=photo)
-        description = text(reply.data.get("description"), 320)
+        description = text(reply.data.get("description"), 600)
         if not description:
             raise AIError(f"GigaChat не смог описать вещь «{item['name']}» по фото. Попробуйте другое фото или повторите запрос.")
         garment_type = text(reply.data.get("type"), 55)

@@ -6,12 +6,14 @@ import re
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+import accounts
+import weather
 from gigachat import AIError, ai_ready
 from photo_import import PhotoImportError, import_photo
 from stylist import (
@@ -49,9 +51,13 @@ def load_env():
             os.environ.setdefault(key.strip(), value)
 
 
+def account_path(account_id):
+    return accounts.data_root() / "users" / account_id / "wardrobe.sqlite3"
+
+
 @contextmanager
-def db():
-    connection = sqlite3.connect(Path(os.getenv("STYLEOS_DATA_DIR") or ROOT / "data") / "wardrobe.sqlite3")
+def db(account_id):
+    connection = sqlite3.connect(account_path(account_id))
     try:
         with connection:
             yield connection
@@ -59,14 +65,19 @@ def db():
         connection.close()
 
 
-def init_db():
-    Path(os.getenv("STYLEOS_DATA_DIR") or ROOT / "data").mkdir(parents=True, exist_ok=True)
-    with db() as connection:
+def provision_account(account_id, *, inherit=False):
+    account_path(account_id).parent.mkdir(parents=True)
+    with db(account_id) as connection:
+        legacy = accounts.data_root() / "wardrobe.sqlite3"
+        if inherit and legacy.is_file():
+            with closing(sqlite3.connect(legacy.resolve().as_uri() + "?mode=ro", uri=True)) as original:
+                original.backup(connection)
         connection.executescript("""
             CREATE TABLE IF NOT EXISTS wardrobe (id TEXT PRIMARY KEY, details TEXT NOT NULL, photo BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY CHECK (id=1), details TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS outfits (id TEXT PRIMARY KEY, details TEXT NOT NULL, saved INTEGER NOT NULL, rating INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS outfit_visuals (id TEXT PRIMARY KEY, item_ids TEXT NOT NULL, image BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS weather_location (id INTEGER PRIMARY KEY CHECK (id=1), details TEXT NOT NULL);
         """)
 
 
@@ -79,11 +90,17 @@ def items_for(connection):
     return [json.loads(row[0]) for row in connection.execute("SELECT details FROM wardrobe ORDER BY rowid DESC")]
 
 
-def state_for(connection):
+def location_for(connection):
+    row = connection.execute("SELECT details FROM weather_location WHERE id=1").fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def state_for(connection, email):
     entries = connection.execute("SELECT id, details, saved, rating FROM outfits ORDER BY rowid DESC").fetchall()
     return {
         "items": items_for(connection), "demo": DEMO, "options": COLLECTIONS,
         "profile": profile_for(connection), "ai": ai_ready(), "limit": LIMIT,
+        "account": {"email": email}, "location": location_for(connection),
         "saved": [json.loads(details) for _, details, saved, _ in entries if saved],
         "ratings": {item_id: rating for item_id, _, _, rating in entries if rating},
         "visuals": {key: json.loads(ids) for key, ids in connection.execute("SELECT id, item_ids FROM outfit_visuals")},
@@ -173,7 +190,7 @@ def clear_item_visuals(connection, item_id):
     connection.executemany("DELETE FROM outfit_visuals WHERE id=?", keys)
 
 
-def create_visual(ids, *, refresh=False):
+def create_visual(account_id, ids, *, refresh=False):
     if (
         not isinstance(ids, list) or not 1 <= len(ids) <= 5
         or any(not isinstance(item_id, str) or not re.fullmatch(r"[a-f0-9]{32}", item_id) for item_id in ids)
@@ -182,13 +199,13 @@ def create_visual(ids, *, refresh=False):
         raise ValidationError("Визуализация доступна для образов из ваших вещей с фото.")
     key = outfit_key(ids)
     if not refresh:
-        with db() as connection:
+        with db(account_id) as connection:
             if connection.execute("SELECT 1 FROM outfit_visuals WHERE id=?", (key,)).fetchone():
                 return key
     if not visual_lock.acquire(blocking=False):
         return None
     try:
-        with db() as connection:
+        with db(account_id) as connection:
             if not refresh and connection.execute("SELECT 1 FROM outfit_visuals WHERE id=?", (key,)).fetchone():
                 return key
             original = visual_inputs(connection, ids)
@@ -197,7 +214,7 @@ def create_visual(ids, *, refresh=False):
         items = [(json.loads(details), photo) for details, photo in original]
         validate_outfit_base([item for item, _ in items])
         image = visualize_outfit(items)
-        with db() as connection:
+        with db(account_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if visual_inputs(connection, ids) != original:
                 raise ValidationError("Вещи изменились во время генерации. Подберите образ заново.")
@@ -211,7 +228,7 @@ def create_visual(ids, *, refresh=False):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_content(self, code, content, kind):
+    def send_content(self, code, content, kind, *, cookie=None):
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(content)))
@@ -219,11 +236,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(content)
 
-    def send_json(self, code, content):
-        self.send_content(code, json.dumps(content, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+    def send_json(self, code, content, *, cookie=None):
+        self.send_content(code, json.dumps(content, ensure_ascii=False).encode(), "application/json; charset=utf-8", cookie=cookie)
 
     def read_json(self):
         if self.headers.get_content_type() != "application/json":
@@ -250,22 +269,54 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.FORBIDDEN, {"error": "Приложение доступно только локально."})
             return
         try:
-            path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            path = parsed.path
             if method == "GET" and path in ASSETS:
                 filename, kind = ASSETS[path]
                 self.send_content(HTTPStatus.OK, (ROOT / filename).read_bytes(), kind)
-            elif method == "GET" and path == "/api/state":
-                with db() as connection:
-                    self.send_json(HTTPStatus.OK, state_for(connection))
+                return
+            if not path.startswith("/api/"):
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Страница не найдена."})
+                return
+            token = accounts.session_token(self.headers.get("Cookie"))
+            if method == "POST" and path in {"/api/auth/register", "/api/auth/login", "/api/auth/logout"}:
+                self.handle_auth(path, token)
+                return
+            account = accounts.account_for(token)
+            if not account:
+                self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "Войдите в свой аккаунт."})
+                return
+            account_id, email = account
+            if method == "GET" and path == "/api/state":
+                with db(account_id) as connection:
+                    self.send_json(HTTPStatus.OK, state_for(connection, email))
+            elif method == "GET" and path == "/api/weather/cities":
+                city = text(parse_qs(parsed.query).get("name", [""])[0], 100)
+                if len(city) < 2:
+                    raise ValidationError("Введите хотя бы два символа названия города.")
+                self.send_json(HTTPStatus.OK, {"cities": weather.search_cities(city)})
+            elif method == "PUT" and path == "/api/weather/location":
+                location = weather.location_fields(self.read_json())
+                if not location:
+                    raise ValidationError("Выберите город из результатов поиска.")
+                with db(account_id) as connection:
+                    connection.execute("INSERT OR REPLACE INTO weather_location VALUES (1, ?)", (json.dumps(location, ensure_ascii=False),))
+                self.send_json(HTTPStatus.OK, location)
+            elif method == "GET" and path == "/api/weather/current":
+                with db(account_id) as connection:
+                    location = location_for(connection)
+                if not location:
+                    raise ValidationError("Сначала выберите город.")
+                self.send_json(HTTPStatus.OK, weather.current_forecast(location))
             elif method == "GET" and (match := re.fullmatch(r"/api/photos/([a-f0-9]{32})", path)):
-                with db() as connection:
+                with db(account_id) as connection:
                     row = connection.execute("SELECT photo FROM wardrobe WHERE id=?", (match[1],)).fetchone()
                 if row:
                     self.send_content(HTTPStatus.OK, row[0], "image/jpeg")
                 else:
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "Фото не найдено."})
             elif method == "GET" and (match := re.fullmatch(r"/api/visuals/([a-f0-9]{24})", path)):
-                with db() as connection:
+                with db(account_id) as connection:
                     row = connection.execute("SELECT image FROM outfit_visuals WHERE id=?", (match[1],)).fetchone()
                 if row:
                     self.send_content(HTTPStatus.OK, row[0], "image/jpeg")
@@ -279,28 +330,31 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, recognize(photo))
             elif method == "POST" and path == "/api/outfits":
                 body = self.read_json()
-                context = context_fields(body)
-                with db() as connection:
+                with db(account_id) as connection:
+                    location = location_for(connection) if body.get("use_forecast") is True else None
                     wardrobe = DEMO if body.get("demo") is True else items_for(connection)
                     profile = profile_for(connection)
                     ratings = {key: (json.loads(details)["item_ids"], rating) for key, details, rating in connection.execute("SELECT id, details, rating FROM outfits WHERE rating != 0")}
+                if location:
+                    body.update(weather.current_forecast(location))
+                context = context_fields(body)
                 self.send_json(HTTPStatus.OK, make_outfits(wardrobe, context, profile, ratings, 1 if body.get("quick") is True else 3))
             elif method == "POST" and path == "/api/outfits/manual":
                 body = self.read_json()
                 ids = body.get("item_ids")
-                with db() as connection:
+                with db(account_id) as connection:
                     validate_outfit_base(outfit_items(connection, ids))
                 self.send_json(HTTPStatus.OK, manual_outfit(ids, body.get("title")))
             elif method == "POST" and path == "/api/outfits/action":
                 body = self.read_json()
-                with db() as connection:
+                with db(account_id) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     update_outfit(connection, body)
-                    result = state_for(connection)
+                    result = state_for(connection, email)
                 self.send_json(HTTPStatus.OK, result)
             elif method == "POST" and path == "/api/visuals":
                 body = self.read_json()
-                visual_id = create_visual(body.get("item_ids"), refresh=body.get("refresh") is True)
+                visual_id = create_visual(account_id, body.get("item_ids"), refresh=body.get("refresh") is True)
                 if visual_id:
                     self.send_json(HTTPStatus.OK, {"id": visual_id})
                 else:
@@ -308,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "PUT" and path == "/api/profile":
                 body = self.read_json()
                 profile = {"name": text(body.get("name"), 36), "style": option(body.get("style"), STYLES, "Стиль"), "notes": text(body.get("notes"), 280)}
-                with db() as connection:
+                with db(account_id) as connection:
                     connection.execute("INSERT OR REPLACE INTO profile VALUES (1, ?)", (json.dumps(profile, ensure_ascii=False),))
                 self.send_json(HTTPStatus.OK, profile)
             elif method == "POST" and path == "/api/items":
@@ -316,18 +370,22 @@ class Handler(BaseHTTPRequestHandler):
                 item_id = uuid.uuid4().hex
                 item = {**item_fields(body), "id": item_id, "photo": f"/api/photos/{item_id}"}
                 photo = read_photo(body.get("photo"))
-                with db() as connection:
+                with db(account_id) as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     if connection.execute("SELECT COUNT(*) FROM wardrobe").fetchone()[0] >= LIMIT:
                         raise ValidationError(f"В MVP можно сохранить до {LIMIT} вещей.")
                     connection.execute("INSERT INTO wardrobe VALUES (?, ?, ?)", (item_id, json.dumps(item, ensure_ascii=False), photo))
                 self.send_json(HTTPStatus.CREATED, item)
             elif method in {"PUT", "DELETE"} and (match := re.fullmatch(r"/api/items/([a-f0-9]{32})", path)):
-                self.change_item(match[1], method)
+                self.change_item(account, match[1], method)
             else:
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "Страница не найдена."})
         except (ValidationError, PhotoImportError) as error:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        except accounts.AuthError as error:
+            self.send_json(error.status, {"error": str(error)})
+        except weather.WeatherError as error:
+            self.send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error), "service": "weather"})
         except AIError as error:
             details = {"error": str(error)}
             if path == "/api/analyze" and error.raw_reply is not None:
@@ -338,9 +396,21 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Ошибка локального хранилища. Проверьте права доступа к папке приложения."})
 
-    def change_item(self, item_id, method):
+    def handle_auth(self, path, token):
+        body = self.read_json()
+        if path == "/api/auth/logout":
+            accounts.logout(token)
+            self.send_json(HTTPStatus.OK, {"ok": True}, cookie=accounts.session_cookie())
+            return
+        fields = (body.get("email"), body.get("password"), token)
+        registering = path == "/api/auth/register"
+        new_token = accounts.register(*fields, provision=provision_account) if registering else accounts.login(*fields)
+        self.send_json(HTTPStatus.CREATED if registering else HTTPStatus.OK, {"ok": True}, cookie=accounts.session_cookie(new_token))
+
+    def change_item(self, account, item_id, method):
+        account_id, email = account
         body = self.read_json() if method == "PUT" else {}
-        with db() as connection:
+        with db(account_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT details FROM wardrobe WHERE id=?", (item_id,)).fetchone()
             if not row:
@@ -359,7 +429,7 @@ class Handler(BaseHTTPRequestHandler):
                 clear_item_visuals(connection, item_id)
                 invalid = [(key,) for key, details in connection.execute("SELECT id, details FROM outfits") if item_id in json.loads(details)["item_ids"]]
                 connection.executemany("DELETE FROM outfits WHERE id=?", invalid)
-                result, code = state_for(connection), HTTPStatus.OK
+                result, code = state_for(connection, email), HTTPStatus.OK
         self.send_json(code, result)
 
     def do_GET(self):
@@ -377,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     load_env()
-    init_db()
+    accounts.init_accounts()
     port = int(os.getenv("STYLEOS_PORT", "8000"))
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         print(f"StyleOS: http://127.0.0.1:{server.server_port}", flush=True)

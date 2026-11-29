@@ -9,6 +9,7 @@ const icons = {
   arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
   diagonal: '<path d="M6 18 18 6M8 6h10v10"/>',
   calendar: '<rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 4v4m8-4v4M4 11h16"/>',
+  cloud: '<path d="M6.4 18a4.4 4.4 0 0 1-.2-8.8A5.8 5.8 0 0 1 17.5 8a5 5 0 1 1 .5 10Z"/>',
   person: '<circle cx="12" cy="8" r="3"/><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m3 17 5-4 4 3 4-6 5 6"/>',
@@ -43,6 +44,14 @@ const badge = (label, cls = '') => '<span class="badge ' + cls + '">' + escapeHt
 const eyebrow = (text) => '<p class="eyebrow"><span></span>' + text + '</p>';
 
 let state;
+let authMode = 'login';
+let authBusy = false;
+let forecast = null;
+let weatherError = '';
+let weatherBusy = false;
+let weatherUpdatedAt = 0;
+let weatherRevision = 0;
+let cityChoices = [];
 let scope;
 let filter = 'all';
 let results = [];
@@ -110,6 +119,9 @@ async function request(path, method = 'GET', payload) {
     const data = await response.json().catch(() => ({}));
     const error = new Error(data.error || 'Не удалось выполнить запрос.');
     error.rawReply = data.raw_reply;
+    error.status = response.status;
+    error.service = data.service;
+    if (response.status === 401 && state && !path.startsWith('auth/')) location.reload();
     throw error;
   }
   return response;
@@ -118,6 +130,53 @@ async function request(path, method = 'GET', payload) {
 async function api(path, method, payload) {
   const response = await request(path, method, payload);
   return response.json();
+}
+
+function renderAuth(email = '') {
+  document.body.classList.add('signed-out');
+  document.title = 'Вход — StyleOS';
+  const registering = authMode === 'register';
+  content.innerHTML = '<section class="auth-card"><div class="auth-brand"><span class="brand-mark">' + icon('hanger') +
+    '</span><span class="wordmark">Style<span>OS</span><b>.</b></span></div>' +
+    '<h1>' + (registering ? 'Создайте аккаунт' : 'Войдите в StyleOS') + '</h1><p class="dialog-detail">Ваш гардероб, образы и настройки хранятся в личном аккаунте на этом компьютере.</p>' +
+    '<div class="segmented" role="group" aria-label="Доступ к аккаунту">' +
+    button('Вход', 'auth-login', null, 'segment', 'aria-pressed="' + !registering + '"') +
+    button('Регистрация', 'auth-register', null, 'segment', 'aria-pressed="' + registering + '"') +
+    '</div><form id="auth-form" class="auth-form"><label>Электронная почта<input type="email" name="email" autocomplete="username" maxlength="254" required value="' +
+    escapeHtml(email) + '"></label><label>Пароль<input type="password" name="password" autocomplete="' + (registering ? 'new-password' : 'current-password') +
+    '" maxlength="128"' + (registering ? ' minlength="8" aria-describedby="password-hint"' : '') + ' required></label>' +
+    (registering ? '<p class="form-hint" id="password-hint">Минимум 8 символов. Если шкаф уже был заполнен, его получит первый зарегистрированный аккаунт.</p>' : '') +
+    '<p class="form-error" role="alert"></p><button class="button primary" type="submit">' +
+    (registering ? 'Зарегистрироваться' : 'Войти') + '</button></form></section>';
+}
+
+async function submitAuth(form) {
+  if (authBusy) return;
+  authBusy = true;
+  const submit = $('[type="submit"]', form);
+  submit.disabled = true;
+  fieldError(form, '');
+  try {
+    await api('auth/' + authMode, 'POST', Object.fromEntries(new FormData(form)));
+    await boot(true);
+  } catch (error) {
+    fieldError(form, error.message);
+  } finally {
+    authBusy = false;
+    submit.disabled = false;
+  }
+}
+
+async function logout(form) {
+  if (dialog.dataset.busy) return;
+  dialog.dataset.busy = 'true';
+  try {
+    await api('auth/logout', 'POST', {});
+    location.reload();
+  } catch (error) {
+    fieldError(form, error.message);
+    delete dialog.dataset.busy;
+  }
 }
 
 function renderChrome(page) {
@@ -194,6 +253,104 @@ function renderWardrobe() {
 
 function formatTemperature(degrees) {
   return (degrees > 0 ? '+' : '') + degrees + ' °C';
+}
+
+function cityLabel(city) {
+  return [...new Set([city.name, city.region, city.country].filter(Boolean))].join(', ');
+}
+
+function weatherPanel() {
+  const city = state.location;
+  const summary = forecast ? formatTemperature(forecast.temperature) + ' · ' + forecast.label : '';
+  const detail = weatherBusy ? 'Запрашиваем погоду…' : weatherError ||
+    (summary ? summary + ' · Open-Meteo' : 'Выберите город, чтобы автоматически учитывать погоду.');
+  return '<span class="form-icon">' + icon('cloud') + '</span><div class="weather-summary"><strong>' +
+    escapeHtml(city ? cityLabel(city) : 'Текущая погода') + '</strong><p role="status">' + escapeHtml(detail) + '</p></div>' +
+    '<div class="weather-actions">' + (city && !weatherBusy ? button('Обновить', 'refresh-weather', null, 'text compact') : '') +
+    button(city ? 'Изменить город' : 'Выбрать город', 'choose-city', null, 'secondary compact') + '</div>';
+}
+
+function manualWeatherInputs() {
+  if (forecast || weatherBusy) return '';
+  return '<p class="form-hint">Пока нет прогноза, можно указать погоду вручную.</p><div class="form-grid weather-fields">' +
+    '<label>Температура, °C<input name="temperature" type="number" min="-60" max="60" step="1" required value="' + escapeHtml(context.temperature) + '"></label>' +
+    '<label>Погода<select name="weather">' + selectOptions(state.options.weather, context.weather) + '</select></label></div>';
+}
+
+function refreshWeatherDisplay() {
+  const panel = $('#weather-panel');
+  const inputs = $('#weather-inputs');
+  if (panel) panel.innerHTML = weatherPanel();
+  if (inputs) inputs.innerHTML = manualWeatherInputs();
+}
+
+async function refreshWeather() {
+  if (!state.location || weatherBusy) return;
+  const owner = weatherRevision;
+  weatherUpdatedAt = Date.now();
+  weatherBusy = true;
+  weatherError = '';
+  refreshWeatherDisplay();
+  try {
+    const result = await api('weather/current');
+    if (owner === weatherRevision) forecast = result;
+  } catch (error) {
+    if (owner === weatherRevision) {
+      forecast = null;
+      weatherError = error.message;
+    }
+  } finally {
+    if (owner === weatherRevision) {
+      weatherBusy = false;
+      refreshWeatherDisplay();
+    }
+  }
+}
+
+function openCityDialog() {
+  cityChoices = [];
+  openDialog(dialogHeading('ПОГОДА', 'Выберите город') +
+    '<form id="city-form"><p class="dialog-detail">Open-Meteo будет подставлять текущую погоду для автоподбора.</p>' +
+    '<div class="city-search"><label>Название города<input name="name" minlength="2" maxlength="100" placeholder="Например, Екатеринбург" required></label>' +
+    '<button type="submit" class="button primary">Найти</button></div>' +
+    '<p class="form-error" role="alert"></p><div id="city-results" class="city-results" aria-live="polite"></div></form>');
+  $('#city-form input', dialog).focus();
+}
+
+async function findCities(form) {
+  const submit = $('[type="submit"]', form);
+  if (submit.disabled) return;
+  const results = $('#city-results', form);
+  submit.disabled = true;
+  fieldError(form, '');
+  results.textContent = 'Ищем город…';
+  try {
+    const data = await api('weather/cities?name=' + encodeURIComponent(form.elements.name.value.trim()));
+    if (!dialog.open || !dialog.contains(form)) return;
+    cityChoices = data.cities;
+    results.innerHTML = cityChoices.length ? cityChoices.map((city, index) =>
+      button(escapeHtml(cityLabel(city)), 'select-city', null, 'secondary', 'data-index="' + index + '"')).join('') :
+      '<p class="form-hint">Ничего не найдено. Попробуйте другое написание.</p>';
+  } catch (error) {
+    results.textContent = '';
+    fieldError(form, error.message);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+function selectCity(trigger) {
+  const city = cityChoices[Number(trigger.dataset.index)];
+  if (!city) return;
+  commitDialog(trigger.form, async () => {
+    state.location = await api('weather/location', 'PUT', city);
+    weatherRevision += 1;
+    weatherUpdatedAt = 0;
+    weatherBusy = false;
+    weatherError = '';
+    forecast = null;
+    invalidateResults();
+  });
 }
 
 function outfitVisual(outfit, isDemo) {
@@ -285,7 +442,7 @@ function renderManualStylist() {
 }
 
 function renderStylist() {
-  const {occasions, weather} = state.options;
+  const {occasions} = state.options;
   const isDemo = activeScope() === 'demo';
   const ready = currentItems().some((item) => item.category === 'dress') || ['top', 'bottom'].every((cat) => currentItems().some((item) => item.category === cat));
   const modes = '<div class="segmented stylist-modes" role="group" aria-label="Режим сборки образа">' +
@@ -295,11 +452,11 @@ function renderStylist() {
     return titleBlock('02 / ПОДБОР ОБРАЗОВ', 'Стилист', 'Соберите своё сочетание и посмотрите, как оно выглядит на манекене.') + modes + renderManualStylist();
   }
   return titleBlock('02 / ПОДБОР ОБРАЗОВ', 'Стилист', 'Задайте контекст дня — мы соберём сочетания из выбранного гардероба.', scopeToggle()) + modes +
+    '<div id="weather-panel" class="weather-panel">' + weatherPanel() + '</div>' +
     '<form id="stylist-form" class="stylist-form"><div class="form-intro"><span class="form-icon">' + icon('sparkle') + '</span><div><h2>Что у вас сегодня?</h2><p>' +
-    (isDemo ? 'Подбор идёт по демоколлекции.' : 'Подбор идёт по вашим вещам.') + ' Погоду можно задать вручную.</p></div></div>' +
-    '<div class="form-grid context-fields"><label>Повод<select name="occasion">' + selectOptions(occasions, context.occasion) + '</select></label>' +
-    '<label>Температура, °C<input name="temperature" type="number" min="-60" max="60" step="1" required value="' + escapeHtml(context.temperature) + '"></label>' +
-    '<label>Погода<select name="weather">' + selectOptions(weather, context.weather) + '</select></label></div>' +
+    (isDemo ? 'Подбор идёт по демоколлекции.' : 'Подбор идёт по вашим вещам.') + '</p></div></div>' +
+    '<div class="context-fields"><label>Повод<select name="occasion">' + selectOptions(occasions, context.occasion) + '</select></label></div>' +
+    '<div id="weather-inputs">' + manualWeatherInputs() + '</div>' +
     '<label>Пожелания <small>необязательно · для ИИ</small><textarea name="notes" rows="2" maxlength="280" placeholder="Например: утром встреча, вечером ужин">' + escapeHtml(context.notes) + '</textarea></label>' +
     '<div class="form-actions"><button type="submit" class="button primary" name="mode" value="full"' + (!ready || generating ? ' disabled' : '') + '>' + icon('sparkle') + ' Подобрать образы</button>' +
     '<button type="submit" class="button secondary" name="mode" value="quick"' + (!ready || generating ? ' disabled' : '') + '>' + icon('bolt') + ' Быстрые сборы</button></div>' +
@@ -326,6 +483,9 @@ function render(focus = false) {
   if (focus) {
     window.scrollTo(0, 0);
     content.focus({preventScroll: true});
+  }
+  if (page === 'stylist' && stylistMode === 'auto' && state.location && Date.now() - weatherUpdatedAt >= 5 * 60 * 1000) {
+    refreshWeather();
   }
 }
 
@@ -405,11 +565,12 @@ function openItem(item) {
 
 function openProfile() {
   openDialog(dialogHeading('НАСТРОЙКИ', 'Мой стиль') +
-    '<form id="profile-form"><p class="dialog-detail">Подборки учитывают выбранный стиль и ваши оценки образов. При подключении ИИ можно добавить пожелания.</p>' +
+    '<form id="profile-form"><p class="dialog-detail">Аккаунт: ' + escapeHtml(state.account.email) + '</p><p class="dialog-detail">Подборки учитывают выбранный стиль и ваши оценки образов. При подключении ИИ можно добавить пожелания.</p>' +
     '<div class="form-grid item-fields"><label>Как к вам обращаться<input name="name" maxlength="36" value="' + escapeHtml(state.profile.name) + '"></label>' +
     '<label>Любимый стиль<select name="style">' + selectOptions(state.options.styles, state.profile.style) + '</select></label></div>' +
     '<label>Пожелания <small>необязательно · для ИИ</small><textarea name="notes" maxlength="280" rows="3" placeholder="Например: свободный силуэт, без каблуков">' + escapeHtml(state.profile.notes) + '</textarea></label>' +
-    '<p class="form-error" role="alert"></p><div class="form-actions dialog-actions"><button class="button primary" type="submit">' + icon('check') + ' Сохранить</button></div></form>');
+    '<p class="form-error" role="alert"></p><div class="form-actions dialog-actions account-actions">' +
+    button('Выйти', 'logout', null, 'text') + '<button class="button primary" type="submit">' + icon('check') + ' Сохранить</button></div></form>');
 }
 
 async function photoToJpeg(file) {
@@ -539,16 +700,18 @@ async function commitDialog(form, operation) {
   }
 }
 
-async function generate(form, quick) {
+async function generate(quick) {
   if (generating) return;
+  if (weatherBusy && !forecast) return notify('Дождитесь загрузки погоды.');
   const owner = revision;
   generating = true;
   results = [];
   resultWarning = '';
   generationError = '';
   const payload = {
-    ...Object.fromEntries(new FormData(form)),
-    temperature: Number(form.elements.temperature.value),
+    ...context,
+    temperature: Number(context.temperature),
+    use_forecast: Boolean(forecast),
     demo: activeScope() === 'demo',
     quick,
   };
@@ -560,6 +723,11 @@ async function generate(form, quick) {
       resultWarning = data.warning;
     }
   } catch (error) {
+    if (error.service === 'weather') {
+      forecast = null;
+      weatherError = error.message;
+      weatherUpdatedAt = Date.now();
+    }
     if (owner === revision) generationError = error.message;
   } finally {
     generating = false;
@@ -687,13 +855,22 @@ function setScope(value, action) {
 }
 
 function keepContext(form) {
-  context = Object.fromEntries(new FormData(form));
+  context = {...context, ...Object.fromEntries(new FormData(form))};
 }
 
 document.addEventListener('click', (event) => {
   const trigger = event.target.closest('[data-action]');
-  if (!trigger || !state) return;
+  if (!trigger) return;
   const action = trigger.dataset.action;
+  if (!state) {
+    if (!authBusy && (action === 'auth-login' || action === 'auth-register')) {
+      const email = $('#auth-form [name="email"]').value;
+      authMode = action === 'auth-register' ? 'register' : 'login';
+      renderAuth(email);
+      $('#auth-form [name="email"]').focus();
+    }
+    return;
+  }
   if (action === 'add') {
     if (state.items.length >= state.limit) return notify('Достигнут лимит: ' + state.limit + ' вещей.', true);
     openItem();
@@ -702,6 +879,14 @@ document.addEventListener('click', (event) => {
     if (item) openItem(item);
   } else if (action === 'profile') {
     openProfile();
+  } else if (action === 'logout') {
+    logout(trigger.form);
+  } else if (action === 'choose-city') {
+    openCityDialog();
+  } else if (action === 'refresh-weather') {
+    refreshWeather();
+  } else if (action === 'select-city') {
+    selectCity(trigger);
   } else if (action === 'close') {
     if (!dialog.dataset.busy) dialog.close();
   } else if (action === 'filter') {
@@ -779,9 +964,13 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.target;
-  if (form.id === 'stylist-form') {
+  if (form.id === 'auth-form') {
+    submitAuth(form);
+  } else if (form.id === 'city-form') {
+    findCities(form);
+  } else if (form.id === 'stylist-form') {
     keepContext(form);
-    generate(form, event.submitter?.value === 'quick');
+    generate(event.submitter?.value === 'quick');
   } else if (form.id === 'draft-form') {
     buildDraft();
   } else if (form.id === 'profile-form') {
@@ -832,12 +1021,14 @@ window.addEventListener('hashchange', () => {
   if (state && location.hash !== '#content') render(true);
 });
 
-async function boot() {
+async function boot(focus = false) {
   try {
     state = await api('state');
-    render();
+    document.body.classList.remove('signed-out');
+    render(focus);
   } catch (error) {
-    content.innerHTML = empty('info', 'Не удалось открыть гардероб', escapeHtml(error.message));
+    if (error.status === 401) renderAuth();
+    else content.innerHTML = empty('info', 'Не удалось открыть гардероб', escapeHtml(error.message));
   }
 }
 
